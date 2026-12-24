@@ -1,11 +1,14 @@
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
-const pool = require('../config/db');
-const { JWT_SECRET } = require('../middleware/authMiddleware');
+const { Op, Sequelize } = require('sequelize');
+const { Akun } = require('../models');
+const { JWT_SECRET, JWT_REFRESH_SECRET } = require('../middleware/authMiddleware');
 
 const SALT_ROUNDS = 10;
 const VALID_ROLES = ['Petugas', 'Keluarga'];
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ACCESS_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '15m';
+const REFRESH_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || '7d';
 
 function validateUsernameOrEmail(value) {
     const trimmed = value.trim();
@@ -25,13 +28,13 @@ function generateTokens(akun) {
     const accessToken = jwt.sign(
         { ...payload, type: 'access' },
         JWT_SECRET,
-        { expiresIn: '24h' }
+        { expiresIn: ACCESS_EXPIRES_IN }
     );
 
     const refreshToken = jwt.sign(
         { ...payload, type: 'refresh' },
-        JWT_SECRET,
-        { expiresIn: '7d' }
+        JWT_REFRESH_SECRET,
+        { expiresIn: REFRESH_EXPIRES_IN }
     );
 
     return { accessToken, refreshToken };
@@ -80,31 +83,47 @@ async function register(req, res, next) {
             });
         }
 
-        const existing = await pool.query(
-            'SELECT id_akun FROM akun WHERE LOWER(username) = LOWER($1)',
-            [cleanUsername]
-        );
-        if (existing.rowCount > 0) {
-            return res.status(400).json({
+        const existing = await Akun.findOne({
+            where: Sequelize.where(
+                Sequelize.fn('LOWER', Sequelize.col('username')),
+                cleanUsername.toLowerCase()
+            ),
+            attributes: ['id_akun']
+        });
+
+        if (existing) {
+            return res.status(409).json({
                 status: 'error',
                 message: 'Username atau email sudah terdaftar.'
             });
         }
 
         const passwordHash = await bcrypt.hash(String(password), SALT_ROUNDS);
-        const result = await pool.query(
-            `INSERT INTO akun (nama_lengkap, username, password_hash, role)
-             VALUES ($1, $2, $3, $4)
-             RETURNING id_akun, nama_lengkap, username, role, created_at`,
-            [cleanNama, cleanUsername, passwordHash, cleanRole]
-        );
+        const created = await Akun.create({
+            nama_lengkap: cleanNama,
+            username: cleanUsername,
+            password_hash: passwordHash,
+            role: cleanRole
+        });
 
         return res.status(201).json({
             status: 'success',
             message: 'Registrasi akun berhasil.',
-            data: result.rows[0]
+            data: {
+                id_akun: created.id_akun,
+                nama_lengkap: created.nama_lengkap,
+                username: created.username,
+                role: created.role,
+                created_at: created.created_at
+            }
         });
     } catch (err) {
+        if (err.name === 'SequelizeUniqueConstraintError') {
+            return res.status(409).json({
+                status: 'error',
+                message: 'Username atau email sudah terdaftar.'
+            });
+        }
         next(err);
     }
 }
@@ -120,21 +139,22 @@ async function login(req, res, next) {
             });
         }
 
-        const result = await pool.query(
-            'SELECT id_akun, nama_lengkap, username, password_hash, role FROM akun WHERE LOWER(username) = LOWER($1)',
-            [String(username).trim()]
-        );
+        const akun = await Akun.findOne({
+            where: Sequelize.where(
+                Sequelize.fn('LOWER', Sequelize.col('username')),
+                String(username).trim().toLowerCase()
+            ),
+            attributes: ['id_akun', 'nama_lengkap', 'username', 'password_hash', 'role']
+        });
 
-        if (result.rowCount === 0) {
+        if (!akun) {
             return res.status(401).json({
                 status: 'error',
                 message: 'Username/email atau kata sandi tidak sesuai.'
             });
         }
 
-        const akun = result.rows[0];
         const isMatch = await bcrypt.compare(String(password), akun.password_hash);
-
         if (!isMatch) {
             return res.status(401).json({
                 status: 'error',
@@ -173,7 +193,7 @@ async function refreshToken(req, res, next) {
 
         let decoded;
         try {
-            decoded = jwt.verify(refresh_token, JWT_SECRET);
+            decoded = jwt.verify(refresh_token, JWT_REFRESH_SECRET);
         } catch {
             return res.status(401).json({
                 status: 'error',
@@ -188,19 +208,18 @@ async function refreshToken(req, res, next) {
             });
         }
 
-        const result = await pool.query(
-            'SELECT id_akun, nama_lengkap, username, role FROM akun WHERE id_akun = $1',
-            [decoded.user_id]
-        );
+        const akun = await Akun.findByPk(decoded.user_id, {
+            attributes: ['id_akun', 'nama_lengkap', 'username', 'role']
+        });
 
-        if (result.rowCount === 0) {
+        if (!akun) {
             return res.status(401).json({
                 status: 'error',
                 message: 'Akun tidak ditemukan.'
             });
         }
 
-        const tokens = generateTokens(result.rows[0]);
+        const tokens = generateTokens(akun);
         return res.status(200).json({
             status: 'success',
             message: 'Token berhasil diperbarui.',
@@ -214,12 +233,11 @@ async function refreshToken(req, res, next) {
 
 async function getProfile(req, res, next) {
     try {
-        const result = await pool.query(
-            'SELECT id_akun, nama_lengkap, username, role, created_at FROM akun WHERE id_akun = $1',
-            [req.user.user_id]
-        );
+        const akun = await Akun.findByPk(req.user.user_id, {
+            attributes: ['id_akun', 'nama_lengkap', 'username', 'role', 'created_at']
+        });
 
-        if (result.rowCount === 0) {
+        if (!akun) {
             return res.status(404).json({
                 status: 'error',
                 message: 'Profil akun tidak ditemukan.'
@@ -228,7 +246,7 @@ async function getProfile(req, res, next) {
 
         return res.status(200).json({
             status: 'success',
-            data: result.rows[0]
+            data: akun
         });
     } catch (err) {
         next(err);
@@ -249,6 +267,13 @@ async function updateProfile(req, res, next) {
         const cleanNama = String(nama_lengkap).trim();
         const cleanUsername = String(username).trim();
 
+        if (!cleanNama) {
+            return res.status(400).json({
+                status: 'error',
+                message: 'Nama lengkap tidak boleh kosong.'
+            });
+        }
+
         if (!validateUsernameOrEmail(cleanUsername)) {
             return res.status(400).json({
                 status: 'error',
@@ -256,18 +281,39 @@ async function updateProfile(req, res, next) {
             });
         }
 
-        const duplicate = await pool.query(
-            'SELECT id_akun FROM akun WHERE LOWER(username) = LOWER($1) AND id_akun <> $2',
-            [cleanUsername, req.user.user_id]
-        );
-        if (duplicate.rowCount > 0) {
-            return res.status(400).json({
+        const akun = await Akun.findByPk(req.user.user_id);
+        if (!akun) {
+            return res.status(404).json({
+                status: 'error',
+                message: 'Akun tidak ditemukan.'
+            });
+        }
+
+        const duplicate = await Akun.findOne({
+            where: {
+                [Op.and]: [
+                    Sequelize.where(
+                        Sequelize.fn('LOWER', Sequelize.col('username')),
+                        cleanUsername.toLowerCase()
+                    ),
+                    { id_akun: { [Op.ne]: req.user.user_id } }
+                ]
+            },
+            attributes: ['id_akun']
+        });
+
+        if (duplicate) {
+            return res.status(409).json({
                 status: 'error',
                 message: 'Username atau email sudah digunakan oleh akun lain.'
             });
         }
 
-        let result;
+        const updateData = {
+            nama_lengkap: cleanNama,
+            username: cleanUsername
+        };
+
         if (password && String(password).trim() !== '') {
             if (String(password).length < 6) {
                 return res.status(400).json({
@@ -275,37 +321,28 @@ async function updateProfile(req, res, next) {
                     message: 'Kata sandi baru minimal terdiri dari 6 karakter.'
                 });
             }
-            const passwordHash = await bcrypt.hash(String(password), SALT_ROUNDS);
-            result = await pool.query(
-                `UPDATE akun
-                 SET nama_lengkap = $1, username = $2, password_hash = $3
-                 WHERE id_akun = $4
-                 RETURNING id_akun, nama_lengkap, username, role`,
-                [cleanNama, cleanUsername, passwordHash, req.user.user_id]
-            );
-        } else {
-            result = await pool.query(
-                `UPDATE akun
-                 SET nama_lengkap = $1, username = $2
-                 WHERE id_akun = $3
-                 RETURNING id_akun, nama_lengkap, username, role`,
-                [cleanNama, cleanUsername, req.user.user_id]
-            );
+            updateData.password_hash = await bcrypt.hash(String(password), SALT_ROUNDS);
         }
 
-        if (result.rowCount === 0) {
-            return res.status(404).json({
-                status: 'error',
-                message: 'Akun tidak ditemukan.'
-            });
-        }
+        await akun.update(updateData);
 
         return res.status(200).json({
             status: 'success',
             message: 'Profil akun berhasil diperbarui.',
-            data: result.rows[0]
+            data: {
+                id_akun: akun.id_akun,
+                nama_lengkap: akun.nama_lengkap,
+                username: akun.username,
+                role: akun.role
+            }
         });
     } catch (err) {
+        if (err.name === 'SequelizeUniqueConstraintError') {
+            return res.status(409).json({
+                status: 'error',
+                message: 'Username atau email sudah digunakan oleh akun lain.'
+            });
+        }
         next(err);
     }
 }
