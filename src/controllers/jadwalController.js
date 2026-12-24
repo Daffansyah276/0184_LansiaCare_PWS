@@ -1,36 +1,82 @@
-const pool = require('../config/db');
+const { Op, Sequelize } = require('sequelize');
+const { Jadwal, Perawat, Dokter } = require('../models');
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
+const JADWAL_ATTRIBUTES = [
+    'id_jadwal',
+    'nama_kegiatan',
+    'tanggal',
+    'waktu',
+    'lokasi',
+    'keterangan',
+    'id_akun',
+    'id_perawat',
+    'id_dokter'
+];
+
+const JADWAL_INCLUDE = [
+    { model: Perawat, as: 'perawat', attributes: ['id_perawat', 'nama_lengkap', 'spesialisasi'] },
+    { model: Dokter, as: 'dokter', attributes: ['id_dokter', 'nama_lengkap', 'spesialisasi'] }
+];
+
+function isValidDateString(dateStr) {
+    if (!DATE_REGEX.test(dateStr)) return false;
+    const [year, month, day] = dateStr.split('-').map(Number);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    return (
+        parsed.getUTCFullYear() === year &&
+        parsed.getUTCMonth() === month - 1 &&
+        parsed.getUTCDate() === day
+    );
+}
+
+async function resolveOptionalFk(value, Model, fieldName) {
+    if (value === undefined || value === null || value === '') {
+        return { valid: true, value: null };
+    }
+    const id = Number(value);
+    if (!Number.isInteger(id) || id <= 0) {
+        return { valid: false, status: 400, message: `${fieldName} tidak valid.` };
+    }
+    const found = await Model.findByPk(id);
+    if (!found) {
+        return { valid: false, status: 404, message: `Data ${fieldName.replace('id_', '')} dengan ID ${id} tidak ditemukan.` };
+    }
+    return { valid: true, value: id };
+}
+
 async function getAllJadwal(req, res, next) {
     try {
-        const search = (req.query.search || req.query.q || '').trim();
-        let result;
+        const rawSearch = req.query.search ?? req.query.q;
+        const search = typeof rawSearch === 'string' ? rawSearch.trim() : '';
 
-        if (search) {
-            const pattern = `%${search}%`;
-            result = await pool.query(
-                `SELECT id_jadwal, nama_kegiatan, TO_CHAR(tanggal, 'YYYY-MM-DD') AS tanggal,
-                        waktu, lokasi, keterangan, id_akun
-                 FROM jadwal
-                 WHERE nama_kegiatan ILIKE $1
-                    OR lokasi ILIKE $1
-                    OR TO_CHAR(tanggal, 'YYYY-MM-DD') ILIKE $1
-                 ORDER BY tanggal ASC, waktu ASC`,
-                [pattern]
-            );
-        } else {
-            result = await pool.query(
-                `SELECT id_jadwal, nama_kegiatan, TO_CHAR(tanggal, 'YYYY-MM-DD') AS tanggal,
-                        waktu, lokasi, keterangan, id_akun
-                 FROM jadwal
-                 ORDER BY tanggal ASC, waktu ASC`
-            );
-        }
+        const where = search
+            ? {
+                  [Op.or]: [
+                      { nama_kegiatan: { [Op.iLike]: `%${search}%` } },
+                      { lokasi: { [Op.iLike]: `%${search}%` } },
+                      Sequelize.where(
+                          Sequelize.fn('TO_CHAR', Sequelize.col('Jadwal.tanggal'), 'YYYY-MM-DD'),
+                          { [Op.iLike]: `%${search}%` }
+                      )
+                  ]
+              }
+            : {};
+
+        const rows = await Jadwal.findAll({
+            where,
+            attributes: JADWAL_ATTRIBUTES,
+            include: JADWAL_INCLUDE,
+            order: [
+                ['tanggal', 'ASC'],
+                ['waktu', 'ASC']
+            ]
+        });
 
         return res.status(200).json({
             status: 'success',
-            data: result.rows
+            data: rows
         });
     } catch (err) {
         next(err);
@@ -47,15 +93,12 @@ async function getJadwalById(req, res, next) {
             });
         }
 
-        const result = await pool.query(
-            `SELECT id_jadwal, nama_kegiatan, TO_CHAR(tanggal, 'YYYY-MM-DD') AS tanggal,
-                    waktu, lokasi, keterangan, id_akun
-             FROM jadwal
-             WHERE id_jadwal = $1`,
-            [id]
-        );
+        const jadwal = await Jadwal.findByPk(id, {
+            attributes: JADWAL_ATTRIBUTES,
+            include: JADWAL_INCLUDE
+        });
 
-        if (result.rowCount === 0) {
+        if (!jadwal) {
             return res.status(404).json({
                 status: 'error',
                 message: 'Data jadwal kegiatan tidak ditemukan.'
@@ -64,7 +107,7 @@ async function getJadwalById(req, res, next) {
 
         return res.status(200).json({
             status: 'success',
-            data: result.rows[0]
+            data: jadwal
         });
     } catch (err) {
         next(err);
@@ -73,7 +116,15 @@ async function getJadwalById(req, res, next) {
 
 async function createJadwal(req, res, next) {
     try {
-        const { nama_kegiatan, tanggal, waktu, lokasi, keterangan } = req.body || {};
+        const {
+            nama_kegiatan,
+            tanggal,
+            waktu,
+            lokasi,
+            keterangan,
+            id_perawat,
+            id_dokter
+        } = req.body || {};
 
         if (!nama_kegiatan || !tanggal || !waktu || !lokasi) {
             return res.status(400).json({
@@ -86,9 +137,10 @@ async function createJadwal(req, res, next) {
         const cleanTanggal = String(tanggal).trim();
         const cleanWaktu = String(waktu).trim();
         const cleanLokasi = String(lokasi).trim();
-        const cleanKeterangan = keterangan !== undefined && keterangan !== null
-            ? String(keterangan).trim()
-            : null;
+        const cleanKeterangan =
+            keterangan !== undefined && keterangan !== null
+                ? String(keterangan).trim() || null
+                : null;
 
         if (!cleanNama || !cleanWaktu || !cleanLokasi) {
             return res.status(400).json({
@@ -97,25 +149,43 @@ async function createJadwal(req, res, next) {
             });
         }
 
-        if (!DATE_REGEX.test(cleanTanggal)) {
+        if (!isValidDateString(cleanTanggal)) {
             return res.status(400).json({
                 status: 'error',
-                message: 'Format tanggal harus YYYY-MM-DD.'
+                message: 'Format tanggal harus YYYY-MM-DD yang valid.'
             });
         }
 
-        const result = await pool.query(
-            `INSERT INTO jadwal (nama_kegiatan, tanggal, waktu, lokasi, keterangan, id_akun)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             RETURNING id_jadwal, nama_kegiatan, TO_CHAR(tanggal, 'YYYY-MM-DD') AS tanggal,
-                       waktu, lokasi, keterangan, id_akun`,
-            [cleanNama, cleanTanggal, cleanWaktu, cleanLokasi, cleanKeterangan || null, req.user.user_id]
-        );
+        const perawatCheck = await resolveOptionalFk(id_perawat, Perawat, 'id_perawat');
+        if (!perawatCheck.valid) {
+            return res.status(perawatCheck.status).json({ status: 'error', message: perawatCheck.message });
+        }
+
+        const dokterCheck = await resolveOptionalFk(id_dokter, Dokter, 'id_dokter');
+        if (!dokterCheck.valid) {
+            return res.status(dokterCheck.status).json({ status: 'error', message: dokterCheck.message });
+        }
+
+        const created = await Jadwal.create({
+            nama_kegiatan: cleanNama,
+            tanggal: cleanTanggal,
+            waktu: cleanWaktu,
+            lokasi: cleanLokasi,
+            keterangan: cleanKeterangan,
+            id_akun: req.user.user_id,
+            id_perawat: perawatCheck.value,
+            id_dokter: dokterCheck.value
+        });
+
+        const data = await Jadwal.findByPk(created.id_jadwal, {
+            attributes: JADWAL_ATTRIBUTES,
+            include: JADWAL_INCLUDE
+        });
 
         return res.status(201).json({
             status: 'success',
             message: 'Jadwal kegiatan Posyandu berhasil ditambahkan.',
-            data: result.rows[0]
+            data
         });
     } catch (err) {
         next(err);
@@ -132,32 +202,25 @@ async function updateJadwal(req, res, next) {
             });
         }
 
-        const existing = await pool.query('SELECT * FROM jadwal WHERE id_jadwal = $1', [id]);
-        if (existing.rowCount === 0) {
+        const current = await Jadwal.findByPk(id);
+        if (!current) {
             return res.status(404).json({
                 status: 'error',
                 message: 'Data jadwal kegiatan tidak ditemukan.'
             });
         }
 
-        const current = existing.rows[0];
-        const {
-            nama_kegiatan = current.nama_kegiatan,
-            tanggal,
-            waktu = current.waktu,
-            lokasi = current.lokasi,
-            keterangan
-        } = req.body || {};
-
-        const cleanNama = String(nama_kegiatan).trim();
-        const cleanTanggal = tanggal
-            ? String(tanggal).trim()
-            : current.tanggal.toISOString().slice(0, 10);
-        const cleanWaktu = String(waktu).trim();
-        const cleanLokasi = String(lokasi).trim();
-        const cleanKeterangan = keterangan !== undefined
-            ? (keterangan === null ? null : String(keterangan).trim())
-            : current.keterangan;
+        const body = req.body || {};
+        const cleanNama = body.nama_kegiatan !== undefined ? String(body.nama_kegiatan).trim() : current.nama_kegiatan;
+        const cleanTanggal = body.tanggal !== undefined ? String(body.tanggal).trim() : current.tanggal;
+        const cleanWaktu = body.waktu !== undefined ? String(body.waktu).trim() : current.waktu;
+        const cleanLokasi = body.lokasi !== undefined ? String(body.lokasi).trim() : current.lokasi;
+        const cleanKeterangan =
+            body.keterangan !== undefined
+                ? body.keterangan === null
+                    ? null
+                    : String(body.keterangan).trim() || null
+                : current.keterangan;
 
         if (!cleanNama || !cleanWaktu || !cleanLokasi) {
             return res.status(400).json({
@@ -166,31 +229,50 @@ async function updateJadwal(req, res, next) {
             });
         }
 
-        if (!DATE_REGEX.test(cleanTanggal)) {
+        if (!isValidDateString(cleanTanggal)) {
             return res.status(400).json({
                 status: 'error',
-                message: 'Format tanggal harus YYYY-MM-DD.'
+                message: 'Format tanggal harus YYYY-MM-DD yang valid.'
             });
         }
 
-        const result = await pool.query(
-            `UPDATE jadwal
-             SET nama_kegiatan = $1,
-                 tanggal = $2,
-                 waktu = $3,
-                 lokasi = $4,
-                 keterangan = $5,
-                 updated_at = CURRENT_TIMESTAMP
-             WHERE id_jadwal = $6
-             RETURNING id_jadwal, nama_kegiatan, TO_CHAR(tanggal, 'YYYY-MM-DD') AS tanggal,
-                       waktu, lokasi, keterangan, id_akun`,
-            [cleanNama, cleanTanggal, cleanWaktu, cleanLokasi, cleanKeterangan || null, id]
-        );
+        let newPerawatId = current.id_perawat;
+        if (body.id_perawat !== undefined) {
+            const perawatCheck = await resolveOptionalFk(body.id_perawat, Perawat, 'id_perawat');
+            if (!perawatCheck.valid) {
+                return res.status(perawatCheck.status).json({ status: 'error', message: perawatCheck.message });
+            }
+            newPerawatId = perawatCheck.value;
+        }
+
+        let newDokterId = current.id_dokter;
+        if (body.id_dokter !== undefined) {
+            const dokterCheck = await resolveOptionalFk(body.id_dokter, Dokter, 'id_dokter');
+            if (!dokterCheck.valid) {
+                return res.status(dokterCheck.status).json({ status: 'error', message: dokterCheck.message });
+            }
+            newDokterId = dokterCheck.value;
+        }
+
+        await current.update({
+            nama_kegiatan: cleanNama,
+            tanggal: cleanTanggal,
+            waktu: cleanWaktu,
+            lokasi: cleanLokasi,
+            keterangan: cleanKeterangan,
+            id_perawat: newPerawatId,
+            id_dokter: newDokterId
+        });
+
+        const data = await Jadwal.findByPk(id, {
+            attributes: JADWAL_ATTRIBUTES,
+            include: JADWAL_INCLUDE
+        });
 
         return res.status(200).json({
             status: 'success',
             message: 'Jadwal kegiatan Posyandu berhasil diperbarui.',
-            data: result.rows[0]
+            data
         });
     } catch (err) {
         next(err);
@@ -207,22 +289,24 @@ async function deleteJadwal(req, res, next) {
             });
         }
 
-        const result = await pool.query(
-            'DELETE FROM jadwal WHERE id_jadwal = $1 RETURNING id_jadwal, nama_kegiatan',
-            [id]
-        );
+        const current = await Jadwal.findByPk(id, {
+            attributes: ['id_jadwal', 'nama_kegiatan']
+        });
 
-        if (result.rowCount === 0) {
+        if (!current) {
             return res.status(404).json({
                 status: 'error',
                 message: 'Data jadwal kegiatan tidak ditemukan.'
             });
         }
 
+        const deletedData = { id_jadwal: current.id_jadwal, nama_kegiatan: current.nama_kegiatan };
+        await current.destroy();
+
         return res.status(200).json({
             status: 'success',
             message: 'Jadwal kegiatan Posyandu berhasil dihapus.',
-            data: result.rows[0]
+            data: deletedData
         });
     } catch (err) {
         next(err);
