@@ -4,6 +4,9 @@ const cors = require('cors');
 const authRoutes = require('./routes/authRoutes');
 const lansiaRoutes = require('./routes/lansiaRoutes');
 const jadwalRoutes = require('./routes/jadwalRoutes');
+const perawatRoutes = require('./routes/perawatRoutes');
+const dokterRoutes = require('./routes/dokterRoutes');
+const kehadiranRoutes = require('./routes/kehadiranRoutes');
 const searchRoutes = require('./routes/searchRoutes');
 
 const app = express();
@@ -22,6 +25,9 @@ app.get('/', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/lansia', lansiaRoutes);
 app.use('/api/jadwal', jadwalRoutes);
+app.use('/api/perawat', perawatRoutes);
+app.use('/api/dokter', dokterRoutes);
+app.use('/api/kehadiran', kehadiranRoutes);
 app.use('/api/search', searchRoutes);
 
 app.use((req, res) => {
