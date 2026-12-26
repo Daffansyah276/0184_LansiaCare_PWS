@@ -1,5 +1,7 @@
 const express = require('express');
 const cors = require('cors');
+const swaggerUi = require('swagger-ui-express');
+const swaggerDocument = require('./config/swagger');
 
 const authRoutes = require('./routes/authRoutes');
 const lansiaRoutes = require('./routes/lansiaRoutes');
@@ -14,13 +16,38 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+const SWAGGER_CSS_URL =
+    'https://cdnjs.cloudflare.com/ajax/libs/swagger-ui/5.17.14/swagger-ui.min.css';
+const SWAGGER_JS_URLS = [
+    'https://cdnjs.cloudflare.com/ajax/libs/swagger-ui/5.17.14/swagger-ui-bundle.min.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/swagger-ui/5.17.14/swagger-ui-standalone-preset.min.js'
+];
+
 app.get('/', (req, res) => {
     res.status(200).json({
         status: 'success',
         message: 'LansiaCare REST API berjalan dengan baik.',
-        version: '1.0.0'
+        version: '1.0.0',
+        docs: '/api-docs'
     });
 });
+
+app.get('/api-docs.json', (req, res) => {
+    res.status(200).json(swaggerDocument);
+});
+
+app.use(
+    '/api-docs',
+    swaggerUi.serve,
+    swaggerUi.setup(swaggerDocument, {
+        customSiteTitle: 'LansiaCare REST API Docs',
+        customCssUrl: SWAGGER_CSS_URL,
+        customJs: SWAGGER_JS_URLS,
+        swaggerOptions: {
+            persistAuthorization: true
+        }
+    })
+);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/lansia', lansiaRoutes);
