@@ -1,19 +1,40 @@
-const { Pool } = require('pg');
+const { Sequelize } = require('sequelize');
+const pg = require('pg');
 require('dotenv').config();
 
-const pool = new Pool({
-    user: process.env.DB_USER || 'postgres',
-    host: process.env.DB_HOST || 'localhost',
-    database: process.env.DB_NAME || 'lansiacare_db',
-    password: process.env.DB_PASSWORD,
-    port: Number(process.env.DB_PORT) || 5432,
-    max: 50,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 5000,
-});
+const isProduction = process.env.NODE_ENV === 'production';
 
-pool.on('error', (err) => {
-    console.error('Unexpected error on idle PostgreSQL client', err);
-});
+const baseConfig = {
+    dialect: 'postgres',
+    dialectModule: pg,
+    logging: false,
+    pool: {
+        max: isProduction ? 3 : 10,
+        min: 0,
+        acquire: 30000,
+        idle: 10000
+    },
+    dialectOptions: isProduction
+        ? {
+              ssl: {
+                  require: true,
+                  rejectUnauthorized: false
+              }
+          }
+        : {}
+};
 
-module.exports = pool;
+const sequelize = process.env.DATABASE_URL
+    ? new Sequelize(process.env.DATABASE_URL, baseConfig)
+    : new Sequelize(
+          process.env.DB_NAME || 'lansiacare_db',
+          process.env.DB_USER || 'postgres',
+          process.env.DB_PASSWORD,
+          {
+              ...baseConfig,
+              host: process.env.DB_HOST || 'localhost',
+              port: Number(process.env.DB_PORT) || 5432
+          }
+      );
+
+module.exports = sequelize;
