@@ -3,7 +3,17 @@ const { Lansia, Perawat, Dokter } = require('../models');
 
 const NIK_REGEX = /^\d{16}$/;
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const VALID_GENDER = ['Laki-laki', 'Perempuan'];
+
+function normalizeGender(value) {
+    if (value === undefined || value === null) return null;
+    const normalized = String(value)
+        .trim()
+        .toLowerCase()
+        .replace(/[\s-]+/g, '');
+    if (normalized === 'lakilaki') return 'Laki-laki';
+    if (normalized === 'perempuan') return 'Perempuan';
+    return null;
+}
 
 const LANSIA_ATTRIBUTES = [
     'id_lansia',
@@ -160,7 +170,7 @@ async function createLansia(req, res, next) {
         const cleanNik = String(nik).trim();
         const cleanNama = String(nama_lengkap).trim();
         const cleanTglLahir = String(tanggal_lahir).trim();
-        const cleanGender = String(jenis_kelamin).trim();
+        const cleanGender = normalizeGender(jenis_kelamin);
         const cleanAlamat = String(alamat).trim();
 
         if (!NIK_REGEX.test(cleanNik)) {
@@ -184,7 +194,7 @@ async function createLansia(req, res, next) {
             });
         }
 
-        if (!VALID_GENDER.includes(cleanGender)) {
+        if (!cleanGender) {
             return res.status(400).json({
                 status: 'error',
                 message: "jenis_kelamin harus bernilai 'Laki-laki' atau 'Perempuan'."
@@ -287,7 +297,7 @@ async function updateLansia(req, res, next) {
         const cleanNik = body.nik !== undefined ? String(body.nik).trim() : current.nik;
         const cleanNama = body.nama_lengkap !== undefined ? String(body.nama_lengkap).trim() : current.nama_lengkap;
         const cleanTglLahir = body.tanggal_lahir !== undefined ? String(body.tanggal_lahir).trim() : current.tanggal_lahir;
-        const cleanGender = body.jenis_kelamin !== undefined ? String(body.jenis_kelamin).trim() : current.jenis_kelamin;
+        const cleanGender = body.jenis_kelamin !== undefined ? normalizeGender(body.jenis_kelamin) : current.jenis_kelamin;
         const cleanAlamat = body.alamat !== undefined ? String(body.alamat).trim() : current.alamat;
 
         if (!NIK_REGEX.test(cleanNik)) {
@@ -311,7 +321,7 @@ async function updateLansia(req, res, next) {
             });
         }
 
-        if (!VALID_GENDER.includes(cleanGender)) {
+        if (!cleanGender) {
             return res.status(400).json({
                 status: 'error',
                 message: "jenis_kelamin harus bernilai 'Laki-laki' atau 'Perempuan'."
